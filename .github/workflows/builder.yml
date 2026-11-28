@@ -6,7 +6,7 @@ on:
       package_ids:
         description: 'Flatpak Package IDs (space-separated)'
         required: true
-        default: 'ai.lmstudio.lm-studio'
+        default: 'org.blender.Blender'
 
 jobs:
   build:
@@ -45,7 +45,7 @@ jobs:
             # تسجيل الحزم بعد التثبيت
             AFTER=$(flatpak --user list --columns=ref | sort)
 
-            # استخراج الحزم الجديدة فقط (التطبيق + الرانتايم)
+            # استخراج الحزم الجديدة فقط
             NEW_REFS=$(comm -13 <(echo "$BEFORE") <(echo "$AFTER") | grep -v '^$')
 
             if [ -z "$NEW_REFS" ]; then
@@ -56,20 +56,20 @@ jobs:
             for REF in $NEW_REFS; do
               echo "Bundling: $REF"
 
-              # استخدام awk للمطابقة الدقيقة وتجنب أي أسطر إضافية أو مسافات
+              # استخدام awk للمطابقة الدقيقة
               META=$(flatpak --user list --columns=ref,application,arch,branch | awk -v r="$REF" '$1 == r {print $2"|"$3"|"$4}')
               
               APP_ID=$(echo "$META" | cut -d'|' -f1)
               ARCH=$(echo "$META" | cut -d'|' -f2)
               BRANCH=$(echo "$META" | cut -d'|' -f3)
 
-              # تحديد ما إذا كانت الحزمة تطبيقاً أم بيئة تشغيل (Runtime)
+              # تحديد نوع الحزمة بدقة متناهية (تطبيق أم بيئة تشغيل) باستخدام flatpak info
               BUNDLE_OPTS=""
-              if [[ "$REF" == runtime/* ]] || [[ "$APP_ID" == *"Platform"* ]]; then
+              if flatpak info "$REF" 2>/dev/null | grep -q "Ref: runtime/"; then
                 BUNDLE_OPTS="--runtime"
               fi
 
-              # تنظيف اسم الملف: تحويل النقاط والشرطات المائلة إلى شرطات لضمان بيئة آمنة
+              # تنظيف اسم الملف: تحويل النقاط والشرطات المائلة إلى شرطات
               SAFE=$(echo "$REF" | tr './' '--')
               WORKDIR="/tmp/pkg-export-$SAFE"
               mkdir -p "$WORKDIR"
@@ -85,7 +85,7 @@ jobs:
               rm -rf "$WORKDIR"
             done
 
-            # إزالة الحزم بعد الانتهاء لتجنب التداخل
+            # إزالة الحزم بعد الانتهاء
             for REF in $NEW_REFS; do
               flatpak uninstall --user -y "$REF" || true
             done
@@ -94,7 +94,6 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          # وسم آمن تماماً يعتمد على رقم التشغيل فقط لتجنب أي أخطاء من GitHub
           tag_name: build-${{ github.run_number }}
           name: Flatpak Exports Build ${{ github.run_number }}
           body: |
