@@ -36,10 +36,16 @@ jobs:
           for PKG in "${PACKAGES[@]}"; do
             echo "=== Processing: $PKG ==="
 
+            # تسجيل الحزم المثبتة مسبقاً
             BEFORE=$(flatpak --user list --columns=ref | sort)
+            
+            # تثبيت الحزمة والتبعيات
             flatpak install --user -y --noninteractive flathub "$PKG"
+            
+            # تسجيل الحزم بعد التثبيت
             AFTER=$(flatpak --user list --columns=ref | sort)
 
+            # استخراج الحزم الجديدة فقط (التطبيق + الرانتايم)
             NEW_REFS=$(comm -13 <(echo "$BEFORE") <(echo "$AFTER") | grep -v '^$')
 
             if [ -z "$NEW_REFS" ]; then
@@ -50,26 +56,28 @@ jobs:
             for REF in $NEW_REFS; do
               echo "Bundling: $REF"
 
-              # جلب تفاصيل كل حزمة (الاسم، المعمارية، الفرع، النوع) من flatpak list
-              META=$(flatpak --user list --columns=application,arch,branch,ref | grep "$REF")
-              APP_ID=$(echo "$META" | awk '{print $1}')
-              ARCH=$(echo "$META" | awk '{print $2}')
-              BRANCH=$(echo "$META" | awk '{print $3}')
-              FULL_REF=$(echo "$META" | awk '{print $4}')
+              # استخدام awk للمطابقة الدقيقة وتجنب أي أسطر إضافية أو مسافات
+              META=$(flatpak --user list --columns=ref,application,arch,branch | awk -v r="$REF" '$1 == r {print $2"|"$3"|"$4}')
+              
+              APP_ID=$(echo "$META" | cut -d'|' -f1)
+              ARCH=$(echo "$META" | cut -d'|' -f2)
+              BRANCH=$(echo "$META" | cut -d'|' -f3)
 
-              # تحديد ما إذا كانت الحزمة تطبيقاً أم بيئة تشغيل
+              # تحديد ما إذا كانت الحزمة تطبيقاً أم بيئة تشغيل (Runtime)
               BUNDLE_OPTS=""
-              if [[ "$FULL_REF" == runtime/* ]]; then
+              if [[ "$REF" == runtime/* ]] || [[ "$APP_ID" == *"Platform"* ]]; then
                 BUNDLE_OPTS="--runtime"
               fi
 
-              SAFE=$(echo "$REF" | tr '/' '-')
+              # تنظيف اسم الملف: تحويل النقاط والشرطات المائلة إلى شرطات لضمان بيئة آمنة
+              SAFE=$(echo "$REF" | tr './' '--')
               WORKDIR="/tmp/pkg-export-$SAFE"
               mkdir -p "$WORKDIR"
 
-              # إنشاء ملف flatpak مع تمرير المعمارية الصحيحة
+              # إنشاء ملف flatpak
               flatpak build-bundle $BUNDLE_OPTS --arch="$ARCH" "$REPO_PATH" "$WORKDIR/${SAFE}.flatpak" "$APP_ID" "$BRANCH"
 
+              # ضغط الملف في ZIP منفصل
               cd "$WORKDIR"
               zip -q "$GITHUB_WORKSPACE/out/${SAFE}.zip" "${SAFE}.flatpak"
               cd - > /dev/null
@@ -77,6 +85,7 @@ jobs:
               rm -rf "$WORKDIR"
             done
 
+            # إزالة الحزم بعد الانتهاء لتجنب التداخل
             for REF in $NEW_REFS; do
               flatpak uninstall --user -y "$REF" || true
             done
@@ -85,7 +94,8 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: flatpak-export-build-${{ github.run_number }}
+          # وسم آمن تماماً يعتمد على رقم التشغيل فقط لتجنب أي أخطاء من GitHub
+          tag_name: build-${{ github.run_number }}
           name: Flatpak Exports Build ${{ github.run_number }}
           body: |
             Local Flatpak bundles.
