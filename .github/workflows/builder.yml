@@ -1,19 +1,18 @@
-name: Flatpak Local Repo Builder
+name: Build Flatpak ZIPs
 
 on:
   workflow_dispatch:
     inputs:
-      package_id:
-        description: 'Flatpak Package ID (e.g., org.gnome.gedit)'
+      package_ids:
+        description: 'Flatpak Package IDs (space-separated)'
         required: true
-        default: 'org.gnome.gedit'
+        default: 'ai.lmstudio.lm-studio'
 
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -23,39 +22,71 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y flatpak zip
 
-      - name: Configure Flathub
+      - name: Setup Flathub
         run: |
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak remote-modify --user --collection-id=org.flathub.Stable flathub
 
-      - name: Install Package
+      - name: Build ZIPs for Packages and Dependencies
         run: |
-          flatpak install --user -y flathub ${{ github.event.inputs.package_id }}
+          mkdir -p out
+          IFS=' ' read -ra PACKAGES <<< "${{ github.event.inputs.package_ids }}"
+          REPO_PATH="$HOME/.local/share/flatpak/repo"
 
-      - name: Export Local Repository
-        run: |
-          TARGET_DIR="/tmp/flatpak-local"
-          mkdir -p "$TARGET_DIR"
-          
-          # Get all installed refs
-          REFS=$(flatpak --user list --columns=ref)
-          echo "Exporting: $REFS"
-          
-          flatpak --user create-usb "$TARGET_DIR" $REFS
+          for PKG in "${PACKAGES[@]}"; do
+            echo "=== Processing: $PKG ==="
 
-      - name: Zip Output
-        run: |
-          cd /tmp/flatpak-local
-          zip -rq ${{ github.workspace }}/flatpak-local.zip .
+            # 1. تسجيل الحزم المثبتة مسبقاً
+            BEFORE=$(flatpak --user list --columns=ref | sort)
+
+            # 2. تثبيت الحزمة والتبعيات الخاصة بها
+            flatpak install --user -y --noninteractive flathub "$PKG"
+
+            # 3. تسجيل الحزم بعد التثبيت
+            AFTER=$(flatpak --user list --columns=ref | sort)
+
+            # 4. استخراج الحزم الجديدة فقط (التطبيق + الرانتايم)
+            NEW_REFS=$(comm -13 <(echo "$BEFORE") <(echo "$AFTER") | grep -v '^$')
+
+            if [ -z "$NEW_REFS" ]; then
+              echo "No new refs detected."
+              continue
+            fi
+
+            # 5. إنشاء ملف ZIP منفصل لكل حزمة
+            for REF in $NEW_REFS; do
+              echo "Bundling: $REF"
+              SAFE=$(echo "$REF" | tr '/' '-')
+              WORKDIR="/tmp/pkg-export-$SAFE"
+              mkdir -p "$WORKDIR"
+
+              # إنشاء ملف flatpak
+              flatpak build-bundle "$REPO_PATH" "$WORKDIR/${SAFE}.flatpak" "$REF"
+
+              # ضغط الملف في ZIP منفصل
+              cd "$WORKDIR"
+              zip -q "$GITHUB_WORKSPACE/out/${SAFE}.zip" "${SAFE}.flatpak"
+              cd - > /dev/null
+
+              rm -rf "$WORKDIR"
+            done
+
+            # 6. إزالة الحزم لتجنب التداخل مع الحزمة التالية في القائمة
+            for REF in $NEW_REFS; do
+              flatpak uninstall --user -y "$REF" || true
+            done
+          done
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: flatpak-export-${{ github.event.inputs.package_id }}-${{ github.run_number }}
-          name: Flatpak Export - ${{ github.event.inputs.package_id }}
+          # تم إزالة اسم الحزمة من الـ Tag لتجنب خطأ "not a valid tag" بسبب النقاط
+          tag_name: flatpak-export-build-${{ github.run_number }}
+          name: Flatpak Exports Build ${{ github.run_number }}
           body: |
-             Local Flatpak repository for `${{ github.event.inputs.package_id }}`.
-             This bundle includes the application and all required runtimes.
-          files: flatpak-local.zip
+            Local Flatpak bundles.
+            Extract the ZIPs and install using: `flatpak install --user <file.flatpak>`
+          files: |
+            out/*.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
