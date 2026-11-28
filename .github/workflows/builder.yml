@@ -36,16 +36,10 @@ jobs:
           for PKG in "${PACKAGES[@]}"; do
             echo "=== Processing: $PKG ==="
 
-            # 1. تسجيل الحزم المثبتة مسبقاً (في وضع المستخدم)
             BEFORE=$(flatpak --user list --columns=ref | sort)
-
-            # 2. تثبيت الحزمة والتبعيات الخاصة بها (في وضع المستخدم)
             flatpak install --user -y --noninteractive flathub "$PKG"
-
-            # 3. تسجيل الحزم بعد التثبيت
             AFTER=$(flatpak --user list --columns=ref | sort)
 
-            # 4. استخراج الحزم الجديدة فقط (التطبيق + الرانتايم)
             NEW_REFS=$(comm -13 <(echo "$BEFORE") <(echo "$AFTER") | grep -v '^$')
 
             if [ -z "$NEW_REFS" ]; then
@@ -53,31 +47,25 @@ jobs:
               continue
             fi
 
-            # 5. إنشاء ملف ZIP منفصل لكل حزمة
             for REF in $NEW_REFS; do
               echo "Bundling: $REF"
               
-              # استخراج اسم التطبيق والفرع من المرجع
-              # REF format: app/ai.lmstudio.lm-studio/x86_64/stable
               APP_ID=$(echo "$REF" | cut -d'/' -f2)
               BRANCH=$(echo "$REF" | cut -d'/' -f4)
               ARCH=$(echo "$REF" | cut -d'/' -f3)
-              TYPE=$(echo "$REF" | cut -d'/' -f1) # app or runtime
+              TYPE=$(echo "$REF" | cut -d'/' -f1)
 
               SAFE=$(echo "$REF" | tr '/' '-')
               WORKDIR="/tmp/pkg-export-$SAFE"
               mkdir -p "$WORKDIR"
 
-              # التحقق مما إذا كان المرجع لتطبيق أم لبيئة تشغيل لتحديد الخيارات
               BUNDLE_OPTS=""
               if [ "$TYPE" = "runtime" ]; then
                 BUNDLE_OPTS="--runtime"
               fi
 
-              # إنشاء ملف flatpak باستخدام --user وتصحيح الوسائط
-              flatpak build-bundle --user $BUNDLE_OPTS "$REPO_PATH" "$WORKDIR/${SAFE}.flatpak" "$APP_ID" "$BRANCH"
+              flatpak build-bundle $BUNDLE_OPTS "$REPO_PATH" "$WORKDIR/${SAFE}.flatpak" "$APP_ID" "$BRANCH"
 
-              # ضغط الملف في ZIP منفصل
               cd "$WORKDIR"
               zip -q "$GITHUB_WORKSPACE/out/${SAFE}.zip" "${SAFE}.flatpak"
               cd - > /dev/null
@@ -85,7 +73,6 @@ jobs:
               rm -rf "$WORKDIR"
             done
 
-            # 6. إزالة الحزم لتجنب التداخل (في وضع المستخدم)
             for REF in $NEW_REFS; do
               flatpak uninstall --user -y "$REF" || true
             done
